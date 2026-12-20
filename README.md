@@ -13,5 +13,7 @@
 ## Companion Tools by Kestrel DevTools
 
 - **Free Zero-Install Browser App**: [kestreldevtools.site/rules.html](https://kestreldevtools.site/rules.html)
-- **CLI & Stdio MCP Server**: `npx rules-lint` ([GitHub](https://github.com/augustfu-droid/rules-lint))
+- **CLI & Stdio MCP Server (Official MCP Registry)**: `npx rules-lint` ([npm](https://www.npmjs.com/package/rules-lint) · [GitHub](https://github.com/augustfu-droid/rules-lint))
+- **Agent Usage Radar (Official MCP Registry)**: Audit historical token spend & cache hit rate across 38+ local AI tools (`npx agent-usage-radar ui` · [kestreldevtools.site/radar.html](https://kestreldevtools.site/radar.html))
+- **Free 2026 LLM Token Cost Calculator**: [kestreldevtools.site/calc.html](https://kestreldevtools.site/calc.html)
 - **Open VSX Suite**: [TokenGuard](https://open-vsx.org/extension/kestrel-devtools/tokenguard-vscode) · [MCP Bloat](https://open-vsx.org/extension/kestrel-devtools/mcp-bloat-vscode) · [CiteTruth](https://open-vsx.org/extension/kestrel-devtools/cite-truth-vscode)
