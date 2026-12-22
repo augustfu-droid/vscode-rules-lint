@@ -1,8 +1,8 @@
 {
   "name": "rules-lint-vscode",
-  "displayName": "RulesLint — CLAUDE.md, AGENTS.md & .cursorrules Security Auditor",
-  "description": "Catch hidden Unicode backdoors (Zero-Width, BiDi, Unicode Tags), stealth HTML prompt injections, context token bloat, and cross-tool contradictions in CLAUDE.md, AGENTS.md, .cursorrules & copilot-instructions.md.",
-  "version": "1.0.1",
+  "displayName": "RulesLint — CLAUDE.md, AGENTS.md, SKILL.md & .cursorrules Security Auditor",
+  "description": "Catch multi-pass UTF-16 reassembly & Unicode Tag backdoors, SKILL-INJECT role breakouts, stealth HTML prompt injections, token bloat, and cross-tool contradictions in CLAUDE.md, AGENTS.md, SKILL.md & .cursorrules.",
+  "version": "1.1.0",
   "publisher": "kestrel-devtools",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -47,7 +47,7 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "icon": "node scripts/generate-icon.js",
-    "package": "npx --yes @vscode/vsce package --no-dependencies -o dist/rules-lint-vscode-1.0.1.vsix"
+    "package": "npx --yes @vscode/vsce package --no-dependencies -o dist/rules-lint-vscode-1.1.0.vsix"
   },
   "contributes": {
     "commands": [

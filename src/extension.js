@@ -86,7 +86,7 @@ function renderDashboardHtml(audit) {
           </tr>`
         )
         .join('')
-    : '<tr><td colspan="4" class="empty">No AI rule files found in workspace (checked CLAUDE.md, AGENTS.md, .cursorrules, .windsurfrules, copilot-instructions.md).</td></tr>';
+    : '<tr><td colspan="4" class="empty">No AI rule files found in workspace (checked CLAUDE.md, AGENTS.md, SKILL.md, .cursorrules, .windsurfrules, copilot-instructions.md).</td></tr>';
 
   const secItems = audit.securityFindings.length
     ? audit.securityFindings

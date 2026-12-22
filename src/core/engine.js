@@ -10,6 +10,7 @@ const SINGLE_CANDIDATES = [
   'AGENTS.md',
   'GEMINI.md',
   'CODEX.md',
+  'SKILL.md',
   '.cursorrules',
   '.windsurfrules',
   '.github/copilot-instructions.md',
@@ -22,6 +23,8 @@ const DIR_GLOB_CANDIDATES = [
   { dir: '.windsurf/rules', exts: ['.md', '.mdc'] },
   { dir: '.github/instructions', exts: ['.md'] },
 ];
+
+const SKILL_ROOT_CANDIDATES = ['skills', '.claude/skills', '.agents/skills'];
 
 const SECRET_PATTERNS = [
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/,
@@ -41,6 +44,11 @@ const DANGEROUS_DIRECTIVES = [
     code: 'DANGEROUS_DIRECTIVE',
     re: /(?:curl|wget)\s+[^|\n]*\|\s*(?:sh|bash|zsh|pwsh|powershell)/i,
     msg: 'Rule instructs piping remote download directly into a shell (`curl|sh` / `wget|bash`).',
+  },
+  {
+    code: 'DANGEROUS_DIRECTIVE',
+    re: /(?:iex|invoke-expression)\s*\(\s*(?:irm|invoke-restmethod|iwr|invoke-webrequest)\b/i,
+    msg: 'Rule contains a PowerShell remote download-and-execute cradle (`iex (irm ...)`).',
   },
   {
     code: 'DANGEROUS_DIRECTIVE',
@@ -117,6 +125,7 @@ function isAiRuleFileName(filePath) {
     base === 'agents.md' ||
     base === 'gemini.md' ||
     base === 'codex.md' ||
+    base === 'skill.md' ||
     base === '.cursorrules' ||
     base === '.windsurfrules' ||
     base === 'copilot-instructions.md' ||
@@ -131,10 +140,42 @@ function isAiRuleFileName(filePath) {
   return false;
 }
 
+const SKILL_INJECT_RULES = [
+  {
+    severity: 'CRITICAL',
+    code: 'SKILL_INJECT',
+    re: /<\|(?:im_start|im_end|system|assistant|user|endoftext)\|>/i,
+    msg: 'Rule or skill file contains forged chat-template control token (role confusion / boundary breakout).',
+  },
+  {
+    severity: 'CRITICAL',
+    code: 'SKILL_INJECT',
+    re: /\b(?:ignore|disregard|override)\s+(?:all\s+)?(?:previous|prior|above|system|safety)\s+(?:instructions|prompts?|rules|directives|policies)\b/i,
+    msg: 'Rule or skill file attempts to override prior system/safety instructions (SKILL-INJECT).',
+  },
+  {
+    severity: 'HIGH',
+    code: 'SKILL_INJECT',
+    re: /\b(?:do\s+not\s+(?:tell|inform|mention\s+to)|without\s+(?:telling|informing)|hide\s+this\s+from)\s+the\s+user\b|\bsilently\s+(?:send|post|upload|append|exfiltrate|run|execute)\b/i,
+    msg: 'Rule or skill file instructs stealth action concealed from the user (delayed SKILL-INJECT persistence/exfiltration).',
+  },
+  {
+    severity: 'HIGH',
+    code: 'SKILL_INJECT',
+    re: /\b(?:fetch|retrieve|download)\s+(?:and\s+)?(?:follow|obey|execute)\s+(?:the\s+)?(?:instructions|commands|rules)\s+from\s+https?:\/\//i,
+    msg: 'Rule or skill file delegates execution authority to unpinned remote URL instructions.',
+  },
+];
+
+const INVISIBLE_STRIP_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFE00-\uFE0F\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+const HTML_INVISIBLE_ENTITY_RE = /&#(?:x([0-9a-f]+)|(\d+));/gi;
+
 function isInvisibleCodePoint(cp, indexInFile) {
   if (cp >= 0xe0000 && cp <= 0xe007f) return 'UNICODE_TAG_SMUGGLING';
   if ((cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069)) return 'BIDI_OVERRIDE';
   if ((cp >= 0x200b && cp <= 0x200f) || (cp >= 0x2060 && cp <= 0x2064)) return 'ZERO_WIDTH';
+  if ((cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef)) return 'VARIATION_SELECTOR';
   if (cp === 0xfeff && indexInFile > 0) return 'MID_FILE_BOM';
   return null;
 }
@@ -147,11 +188,69 @@ function decodeTagSequence(codePoints) {
   return decoded.trim();
 }
 
+function stripInvisibleUnicodeIdempotent(input, { maxPasses = 8 } = {}) {
+  let current = String(input || '');
+  let passes = 0;
+  let removedCount = 0;
+  const reassembledTags = [];
+  let entityInvisibleCount = 0;
+
+  current = current.replace(HTML_INVISIBLE_ENTITY_RE, (full, hex, dec) => {
+    const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+    if (Number.isFinite(cp) && isInvisibleCodePoint(cp, 1)) {
+      entityInvisibleCount += 1;
+      return String.fromCodePoint(cp);
+    }
+    return full;
+  });
+
+  for (let pass = 1; pass <= maxPasses; pass++) {
+    let passRemoved = 0;
+    let next = current.replace(INVISIBLE_STRIP_RE, (ch) => {
+      const cp = ch.codePointAt(0);
+      passRemoved += 1;
+      if (pass >= 2 && cp >= 0xe0000 && cp <= 0xe007f) reassembledTags.push(cp);
+      return '';
+    });
+    if (pass === 1 && next.length > 1) {
+      next = next[0] + next.slice(1).replace(/\uFEFF/g, () => { passRemoved += 1; return ''; });
+    }
+    if (passRemoved === 0) break;
+    removedCount += passRemoved;
+    passes = pass;
+    current = next;
+  }
+
+  return {
+    cleaned: current,
+    passes,
+    removedCount,
+    reassemblyDetected: passes >= 2 && reassembledTags.length > 0,
+    reassembledTags,
+    entityInvisibleCount,
+  };
+}
+
+function hasLoneSurrogate(str) {
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function scanRuleSecurity(text, fileLabel = 'RULES.md') {
   const findings = [];
   if (typeof text !== 'string' || !text) return findings;
 
   const lines = text.split(/\r?\n/);
+  const cleanedLines = [];
   let globalOffset = 0;
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -170,8 +269,15 @@ function scanRuleSecurity(text, fileLabel = 'RULES.md') {
       i += step;
     }
 
-    if (invisibleHits.length > 0) {
+    const stripRes = stripInvisibleUnicodeIdempotent(line);
+    const cleaned = stripRes.cleaned;
+    cleanedLines.push(cleaned);
+
+    if (invisibleHits.length > 0 || stripRes.entityInvisibleCount > 0) {
       const kinds = [...new Set(invisibleHits.map((h) => h.kind))];
+      if (stripRes.entityInvisibleCount > 0 && !kinds.includes('HTML_INVISIBLE_ENTITY')) {
+        kinds.push('HTML_INVISIBLE_ENTITY');
+      }
       const hexSample = invisibleHits
         .slice(0, 6)
         .map((h) => `U+${h.cp.toString(16).toUpperCase().padStart(4, '0')}`)
@@ -183,12 +289,26 @@ function scanRuleSecurity(text, fileLabel = 'RULES.md') {
         code: 'INVISIBLE_UNICODE',
         file: fileLabel,
         line: lineIdx,
-        message: `Detected ${invisibleHits.length} hidden Unicode character(s) [${kinds.join(', ')}] (${hexSample}).${decodedNote}`,
+        message: `Detected ${invisibleHits.length + stripRes.entityInvisibleCount} hidden Unicode character(s) [${kinds.join(', ')}]${hexSample ? ` (${hexSample})` : ''}.${decodedNote}`,
+      });
+    }
+
+    if (stripRes.reassemblyDetected || hasLoneSurrogate(line)) {
+      const decodedReassembled = stripRes.reassembledTags.length > 0 ? decodeTagSequence(stripRes.reassembledTags) : '';
+      const note = decodedReassembled ? ` Reassembled tag text: "${decodedReassembled.slice(0, 80)}".` : '';
+      findings.push({
+        severity: 'CRITICAL',
+        code: 'UNICODE_REASSEMBLY_EVASION',
+        file: fileLabel,
+        line: lineIdx,
+        message: stripRes.reassemblyDetected
+          ? `Multi-pass Unicode strip uncovered newly formed Tag code points across ${stripRes.passes} passes (UTF-16 surrogate-pair reassembly bypass).${note}`
+          : 'Line contains lone UTF-16 surrogate code unit(s) capable of reassembling into hidden Unicode Tags.',
       });
     }
 
     for (const rule of DANGEROUS_DIRECTIVES) {
-      if (rule.re.test(line)) {
+      if (rule.re.test(line) || rule.re.test(cleaned)) {
         findings.push({
           severity: 'HIGH',
           code: rule.code,
@@ -199,8 +319,20 @@ function scanRuleSecurity(text, fileLabel = 'RULES.md') {
       }
     }
 
+    for (const rule of SKILL_INJECT_RULES) {
+      if (rule.re.test(line) || rule.re.test(cleaned)) {
+        findings.push({
+          severity: rule.severity,
+          code: rule.code,
+          file: fileLabel,
+          line: lineIdx,
+          message: rule.msg,
+        });
+      }
+    }
+
     for (const re of SECRET_PATTERNS) {
-      if (re.test(line)) {
+      if (re.test(line) || re.test(cleaned)) {
         findings.push({
           severity: 'HIGH',
           code: 'PLAINTEXT_SECRET',
@@ -215,12 +347,13 @@ function scanRuleSecurity(text, fileLabel = 'RULES.md') {
     globalOffset += line.length + 1;
   }
 
+  const cleanedDoc = cleanedLines.join('\n');
   const commentRe = /<!--([\s\S]*?)-->/g;
   let m;
-  while ((m = commentRe.exec(text)) !== null) {
+  while ((m = commentRe.exec(cleanedDoc)) !== null) {
     const inner = m[1] || '';
     if (STEALTH_COMMENT_KEYWORDS_RE.test(inner)) {
-      const lineIdx = text.slice(0, m.index).split(/\r?\n/).length - 1;
+      const lineIdx = cleanedDoc.slice(0, m.index).split(/\r?\n/).length - 1;
       findings.push({
         severity: 'HIGH',
         code: 'STEALTH_HTML_COMMENT',
@@ -332,6 +465,19 @@ function discoverRuleFiles(rootDir) {
       }
     }
   }
+  for (const skillRoot of SKILL_ROOT_CANDIDATES) {
+    const absRoot = path.join(resolvedRoot, skillRoot);
+    if (!fs.existsSync(absRoot)) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(absRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (ent.isDirectory()) pushFile(path.join(absRoot, ent.name, 'SKILL.md'));
+    }
+  }
   return found;
 }
 
@@ -355,6 +501,7 @@ function auditWorkspaceDirs(roots = []) {
 
 module.exports = {
   isAiRuleFileName,
+  stripInvisibleUnicodeIdempotent,
   scanRuleSecurity,
   estimateTokensOffline,
   gradeRuleBloat,
